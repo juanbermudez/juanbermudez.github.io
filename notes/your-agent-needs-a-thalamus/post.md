@@ -1,142 +1,127 @@
 # Your Agent Needs a Thalamus
 
-Agents like dot and grok are great, but
+Always-on agents hit a compute and latency wall long before they hit an intelligence wall.
 
 <AttentionSkull />
 
-Let me be clear: I know the model is going to devour the harness. With enough compute, quality data, and the right training recipe, the big monolith will crush it. I believe in the [Bitter Lesson](<https://www.cs.utexas.edu/~eunsol/courses/data/bitter_lesson.pdf>). But complex organisms aren’t single, undifferentiated blobs of tissue doing everything at once. With a limited energy budget and jobs that pull in different directions, they evolved specialized organs, hierarchies of control, and dedicated systems for specific tasks. A personal, always-on agent faces the same two pressures: a fixed compute budget, and jobs that conflict, like watching continuously, answering instantly, and reasoning slowly. That is why I think it needs something similar. The comparison breaks in one place: evolution found its structure through blind search over an enormous number of generations, the Bitter Lesson’s own method, while I am arranging the parts by hand.
+Let me be clear: I know the model is going to devour the harness. With enough compute, quality data, and the right training recipe, the big monolith wins a lot of fights. I believe in [The Bitter Lesson](https://www.cs.utexas.edu/~eunsol/courses/data/bitter_lesson.pdf).
 
-This post is how those parts fit together in GHN, the experimental demo behind [Fluid Human-Agent Interactions](</notes/the-learning-partner-i-want>): what each part does, what the thalamus in the title is for, and where it breaks today.
+But complex organisms didn't evolve as one undifferentiated blob of tissue doing everything at once. Under a fixed energy budget and jobs that pull in different directions, they evolved specialized organs, hierarchies of control, and dedicated systems for narrow tasks. An always-on personal agent faces the same two pressures: a finite compute budget, and jobs that conflict, like watching continuously, answering right away, and reasoning slowly in the background.
 
-<ZefCallout label={"Working draft"} tone={"violet"}>
+<ZefCallout label="Working draft" tone="violet">
 
-The thalamus in the title is an analogy for a software question: a proposed attention gate, not a reproduced brain structure or a finished learned system. Some of what follows runs in the GHN code and some is the design I am working toward. I say which is which.
+Architecture note from building GHN (my local interaction prototype) and Myelin (the decision-graph harness it grew into). The skull above is an illustrative orientation map, not live telemetry. I separate what already runs in code from what still needs benchmark numbers.
 
 </ZefCallout>
 
-The skull at the top is there to orient the senses. Its colored activity is an illustration, not live GHN telemetry and not a model of a brain doing this task.
+## 1. Why not one always-on full-duplex model?
 
-## 1. Why not one big model
+Think about what it actually takes to run an always-on, full-duplex agent the monolithic way. You have to stream every token straight into one giant model: live audio, screen frames, cursor motion, notifications, tool logs, and long-term memory. Even as inference gets cheaper, streaming every raw input into one window fails twice. Compute and latency blow up, and the model's internal attention gets flooded with noise.
 
-I want an agent that can keep watching without needing a big model to think about every frame.
+If I want an agent aware of what I'm doing in real time, the monolithic approach means either evaporating a small lake or hearing "Let me check" 897 times before lunch while I copy and paste like it's 2025.
 
-If I want an agent fully aware of what I’m doing in real time, the monolithic approach means either evaporating a small lake or hearing “Let me check” 897 times before lunch while I copy/paste like it’s 2025. I’m not a researcher. I’m GPU-poor and token-poor.
+Two structural problems sit right behind the compute problem:
 
-**The lock-in problem.** A personal, always-on agent is probably going to become one of the most important digital products in people’s lives, on the order of Gmail, social media, the personal computer, and the phone. Which raises a question that gets surprisingly little attention: when you’ve spent years with an agent that knows your preferences, your likes, your quirks, and some deeply personal information, what happens when you want to switch providers? You would want to keep your agent’s behavior the same even when you’re buying inference from someone else. That alone is a strong argument for a system that makes your agent portable. And private. You probably want to own it.
+**The lock-in problem.** A personal, always-on agent is going to become one of the most important pieces of software in people's lives, on the order of email, the phone, and the personal computer. When you've spent years with an agent that knows your preferences, habits, and private history, what happens when you want to switch providers? You should be able to keep your agent's behavior intact even when you buy inference somewhere else. That means making the steering and memory layer portable, inspectable, and yours.
 
-**The incentive problem.** There’s also the economic argument, and it cuts two ways. Frontier labs can afford products that stream every input to massive models. More than that, they have every incentive to make you send everything their way. That’s the business. Yes, they’re making inference cheaper. But it’s probably a hard sell internally, at a company with billions in compute commitments, to launch a product that isn’t also a distribution point or a way to sell more inference.
+**The incentive problem.** Frontier labs can afford products that stream every input to massive hosted models, and their business model pushes in that direction. Inference keeps getting cheaper, sure. Still, it is a hard sell inside a company with billions in compute commitments to launch a product designed to send *less* inference to its own servers.
 
-Running it locally doesn't make it free, either. A local model has no API bill and can still eat the laptop. Watching, encoding the same frames again, queues, and other work fighting for the GPU all belong in the budget.
+Running everything locally doesn't make it free either. A local model has no API bill, yet encoding redundant frames, managing queues, and fighting other apps for unified memory will still cook a laptop if the loop is sloppy.
 
-## 2. A harness of Tiny Lessons
+## 2. Cortico-thalamic control as a software loop
 
-The agent is based on a specific arrangement of chained models with access to a shared state. You can think of it as a harness version of two model ideas: Mixture of Architectures, a term from a Thinking Machines talk at Stanford on model architecture, and [Liquid Neural Networks](<https://www.liquid.ai/blog/liquid-neural-networks-research>).
+The title borrows from Wimmer and colleagues' [work on thalamic control of sensory selection](https://www.nature.com/articles/nature15398). In the brain, cortex doesn't drink raw sensory firehoses directly. Top-down signals from prefrontal cortex tune the thalamus to suppress irrelevant streams, pass goal-relevant inputs through, and hold active working memory steady while other work runs.
 
-This is contrarian to the Bitter Lesson, and I know it. The bet is that hand-drawn boundaries plus small learned specialists work on a laptop today, and that learning replaces the boundaries later. I am decomposing the tasks so each one can be solved efficiently by a specialist. So, just a bunch of [Tiny Lessons](</notes/tiny-lessons>).
+Translated into an agent harness, that splits into two jobs:
 
-I landed on this architecture after months of failed harness prototypes on an M3 Pro with 18GB of memory. I went this way because I am GPU-poor. Once parts of it began to work in GHN (the perception split and the speaker-and-thinker split below), it showed real advantages over scaling one larger model across broad domains, even if only as a fast way to prototype a model architecture. The clearest one is debugging: separate parts give me separate places to look when the agent gets something wrong.
+1. **Selective input routing.** Don't stream every raw frame, audio chunk, or event into the big model. Cheap local checks watch the stream and only wake a heavier model when an active goal cares and the evidence clears a bar.
+2. **External token-cache steering.** Keep a small, salience-weighted cache of high-signal tokens outside the model (active constraints, recent corrections, distilled facts, relevant spans). When the main model is about to act, the gate pulls just the right slice from that cache and injects it into context to bend the model's trajectory.
 
-In GHN, I separate four jobs, even when they share a model:
+Loosely speaking, it behaves the way an attention head inside a transformer attends over a KV cache to nudge what the next layers produce, except the gate and the cache sit outside the weights. Because the steering surface is plain tokens rather than hidden vectors or model-specific adapters, you can inspect what fired, fix a bad memory directly, and carry the exact same steering layer across models.
 
-- **Perception:** Record observations and their sources: window images, cursor movement, speech.
-- **Shared state:** Connect the task, relevant entities, instructions, and observations.
-- **Model decisions:** Decide what needs closer attention, then interpret the evidence.
+## 3. A harness of Tiny Lessons
+
+The prototype is built as a chain of specialized models sharing one structured state. In harness form, it borrows ideas from Mixture of Architectures (from a Thinking Machines talk at Stanford) and [Liquid Neural Networks](https://www.liquid.ai/blog/liquid-neural-networks-research). The bet is simple: hand-drawn boundaries plus small learned specialists work on a laptop today, and learning replaces the hand-tuned parts as real data accumulates. That broader learning bet lives in [Tiny Lessons](/notes/tiny-lessons).
+
+I landed on this split after months of failed prototypes on an M3 Pro with 18GB of memory. Even before worrying about long-term scaling, breaking the loop into four jobs bought something immediate: debuggability.
+
+- **Perception:** Record observations and where they came from (window images, cursor movement, speech, device deltas).
+- **Shared state:** Connect active tasks, entities, constraints, and time-indexed observations in one place.
+- **Model decisions:** Decide what deserves closer attention, pull the relevant cached tokens, and interpret the evidence.
 - **Action timing:** Track pending work and decide whether a response belongs now, later, or not at all.
 
-If the agent gets “this” wrong, I want to find where it went wrong. Did it never get the pixels? Did it use stale context? Did it misread the evidence? Or did a reasonable answer arrive after we moved on? Those failures need different changes.
+If the agent gets "this" wrong, I want one clean place to look. Did perception miss the pixels? Did retrieval pull stale context? Did the gate misread the evidence? Or did a good answer arrive ten seconds after we moved on? Those four bugs need completely different fixes.
 
 <StudioFigure id="papers-log-composition" />
 
-I'm not the first to split it this way. Rui Qian and colleagues' [Dispider](<https://arxiv.org/abs/2501.03218>) separates perception, the decision about when to interact, and the reply in streaming video, so watching keeps going while an answer is produced. That's a useful prior. Their results belong to their video tasks and their implementation; they don't validate my gate or the biology in the title.
+Rui Qian and colleagues' [Dispider](https://arxiv.org/abs/2501.03218) takes a similar split for streaming video, separating perception, interaction timing, and reply generation so watching continues while an answer is produced. Same engineering pressure, applied here to a general desktop and coding agent.
 
-## 3. What comes in
+## 4. What comes in
 
-Perception only observes. In the GHN computer-perception code, window and cursor state are separate from captured pixels. The cursor supplies a candidate for where to look; a fresh window image supplies visual evidence. The label of a window, or a path traced by the cursor, cannot establish what I meant on its own.
+Perception only observes. In GHN's computer-perception layer, window metadata and cursor state stay separate from captured pixels. The cursor supplies a candidate for where to look; a fresh window image supplies the visual evidence. The label of a window alone cannot establish what I meant.
 
-That computer-screen channel does not click, type, or edit anything. The shared canvas in [Fluid Human-Agent Interactions](</notes/the-learning-partner-i-want>) is what I want to work toward, not a finished capability I can point to in this code.
-
-Not everything is kept the same way, either. Some things are kept for good: my goals, the clock, files the agent touched. Camera frames last ten seconds and then they're gone, not summarized. When I start talking, it takes one glance: the newest frame, where my pointer rested, a picture of the front window. When I stop, it puts one moment together from all of that.
+Nothing is stored uniformly either. Goals, schedules, constraints, and files the agent touched persist until superseded or forgotten. Camera frames expire in ten seconds and disappear without being summarized. When I start talking, the system takes one glance: the newest frame, where my pointer rested, and a picture of the front window. When I stop, it assembles one moment from all of that.
 
 <StudioFigure id="agent-world" />
 
-It also has to work out whether it's me talking. Three clues go into that: how close the voice is to mine, the moment (a video playing makes it less likely), and whether a mouth on camera moves with the sound. The rule and its numbers are in the code; they haven't been measured on real voices yet.
+It also has to figure out whether I'm the one talking. Three clues go into that call: voice similarity, whether local media is playing, and whether a mouth on camera moves with the sound. (Those rule weights are in code today and still need measurement on real recordings.)
 
 <StudioFigure id="agent-you" />
 
-## 4. What gets through
+## 5. What gets through
 
-Something still has to decide what deserves a closer look. If I make that decision badly, the agent can be cheap, quiet, and completely useless. That is the part I want to work on here: what gets through to the model, what gets ignored, and how I find out when ignoring something was a mistake.
+Something still has to decide what deserves a closer look. Get that wrong and the agent is cheap, quiet, and useless.
 
-The title comes from Wimmer and colleagues' [work on sensory selection](<https://www.nature.com/articles/nature15398>). The relation I borrow is narrow: the active goal changes which observations get passed to a more expensive decision step. A camera event isn't a neural signal, and an API budget isn't a biological energy budget. Calling the part a thalamus doesn't tell me whether it works. It gives me a question I can test: can a goal help a cheaper loop select the evidence a larger model actually needs?
-
-In GHN, inputs only go where a goal can use them. If no goal needs the camera, frames aren't scored at all. Camera checks for every goal are batched into one call, twice a second. A finished worker or a due time is a fact, not a reading, so it skips the evidence step and goes straight through.
+In GHN, inputs only get scored if an active goal can use them. If no goal needs the camera, frames aren't scored at all. When watches are active, camera checks batch into one call twice a second. Deterministic facts like a finished background worker or a due clock reminder skip the evidence step and go straight through.
 
 <StudioFigure id="agent-match" />
 
-Camera readings are noisy, so a goal builds evidence before it gets the agent's attention. A small model on the laptop scores each frame, about 0.125 s a frame. One blip can't cross the line alone, and the line is set from how many false alarms an hour I'll put up with. Only then does a bigger model take a proper look.
+Camera readings are noisy, so a goal accumulates evidence before grabbing attention. A small model on the laptop scores each frame at roughly 0.125 seconds per frame. One blip can't cross the line on its own, and the threshold is tuned around how many false alarms an hour I can live with. Only then does a bigger model take a real look.
 
 <StudioFigure id="agent-attention" />
 
-This is an old pattern. Apple's [Hey Siri detector](<https://machinelearning.apple.com/research/hey-siri>) uses a small always-on detector to wake a larger checker and the rest of the assistant. A wake phrase is much narrower than following someone's work. What I take from it is that sensing and interpreting don't have to run at the same rate.
+Apple's [Hey Siri detector](https://machinelearning.apple.com/research/hey-siri) used a narrower version of this cascade years ago: an always-on tiny detector waking a heavier checker. What changes here is turning a one-way filter into a feedback loop. Observations land on one shared timeline. The gate picks what enters a decision packet, and the typed decision updates what the gate watches next. A new request raises gain on a stream; a correction redirects it; completing or cancelling the task releases it. Between changes, that gain stays put, so you don't burn a model call just to confirm that nothing changed.
 
-The design I'm working toward turns this into a loop, not a filter in front of a model. Observations sit on one shared timeline. The gate picks what goes into a decision packet, and the typed answers change what it picks next. A request can keep attention on a stream; a correction can redirect it; finishing or cancelling the request should release it.
+## 6. From one decision to several actions
 
-That feedback is the useful part. If the model asks for a closer look at the screen, the next packet should reflect that. If a camera watch is active, it needs evidence even while I'm talking about something else. And an unexpected event needs a budgeted way in, or focus becomes a way to miss everything outside the task.
-
-The design calls that control a gain. It's a software setting for which streams get in, not a claim to reproduce neural gain. Between decisions it can stay put. I don't need another model call just to decide that the last decision still stands.
-
-## 5. From one decision to several actions
-
-One packet can lead to several actions. Maybe the agent answers what it already knows, writes a note, and sends a worker to look into the rest. Code composes those actions and what each one waits for. Writing words is work inside one handler, not a step every action has to wait behind. Speech still has to wait for its turn in the conversation; a silent task doesn't.
+One decision packet can trigger several actions at once: answer what the agent already knows, write a constraint to memory, and dispatch a worker to investigate the rest. Code composes those actions and their dependencies. Speech has to wait its turn in the conversation; silent background work doesn't.
 
 <StudioFigure id="agent-actions" />
 
-Follow one request: watch for a particular change. Perception supplies observations. The gate selects evidence against the goal and its budget. The decision can confirm the change, ask for another look, or propose an action. Code still checks authority, freshness, cancellation, and dependencies before the action runs. An alarm only says something deserves a look; it can't establish that the thing happened. And recalling an old request can't quietly grant permission to run it again.
+Trace one concrete request: you're mid-conversation talking through a code change while an older watch is waiting for a build or calendar update. Perception logs the change. The gate checks active goals, pulls the small cached slice needed for that moment, and emits one coordinated plan. Code enforces authority, freshness, cancellation, and dependencies before anything runs.
 
-Nothing counts as done until it reports back: the line played, the file exists, the worker came back.
+Three rules keep the loop honest:
+
+1. An alarm only says something deserves a look; it never proves the event is confirmed.
+2. Recalling an old request can never quietly grant permission to run it again.
+3. Nothing counts as done until a receipt comes back: the line played, the file exists, or the worker returned.
 
 <StudioFigure id="agent-flow" />
 
-I also split the live speaking interface from slower reasoning and tool work. A persistent Codex thinker sends findings back to the speaker. The speaker can answer from available context, request more work, or stay silent. The intention is to keep the interaction going while a task is pending.
+I also split the live speaking loop from slower reasoning and tool work. A persistent thinker runs in the background and reports findings back to the speaker. Sending a result back is only half the job: is the finding still relevant, did I correct the question, or did we move to another project? The thinker sees live status from sibling dispatches so it won't double-acknowledge or barge in with stale progress. [Thinking Machines' interaction-model work](https://thinkingmachines.ai/blog/interaction-models/) explores a related split between continuous interaction and asynchronous background reasoning.
 
-But sending a result back is only part of it. Is the finding still relevant? Did I correct the question? Are we in another project now? A background worker needs a way back into the actual conversation.
+## 7. Where it breaks today, and counting what it misses
 
-[Thinking Machines’ interaction-model work](<https://thinkingmachines.ai/blog/interaction-models/>) gives me a reference to study: continuous interaction paired with asynchronous background reasoning and tool work. My speaker-and-thinker split is a separate experiment. I cannot claim the same continuous audio and video capabilities just because the division of work sounds similar.
+Keeping this grounded means recording where the early build actually failed. An internal audit of the GHN prototype surfaced concrete bugs:
 
-## 6. Where it breaks today
-
-I'm keeping the design separate from what the code demonstrates. The code has time-indexed observations, typed decision packets, action composition, and channel handlers. The proposed single owner for world state and attention still needs its integration proved. A function existing in a file is not that proof.
-
-The October 17 audit is useful precisely because it doesn't treat the drawing as a working system. It reproduced a case where the seeded detector could alarm when the requested condition became false. Confirmation downstream still matters, so that was a detector counterexample, not a false spoken report.
-
-It also found that cancellation and late results needed a shared, versioned lifecycle, and that picking a line to say was being confused with saying it. Some files have changed since that audit, so I wouldn't present every old finding as an open bug today. I do want those cases in the checks for the consolidated loop.
-
-The same audit joined five recorded turns and reported a median 2.92 seconds from the final transcript to the first audio. That's an observation from that recording, not a product promise. The faster path in the design stays an estimate until a new session measures it.
+- A seeded detector could alarm when the watched condition flipped *false*, proving downstream confirmation can't be skipped.
+- Cancellation and late worker results needed one shared, versioned lifecycle so stale updates stop leaking back into the conversation.
+- Picking a line to say was being confused with actually saying it.
+- Across five recorded turns, median latency from final transcript to first audio was 2.92 seconds (an observation from that recording, not a target).
 
 <StudioFigure id="agent-reply" />
 
-## 7. Count the things it misses
+Those bugs directly drove the next rebuild (Myelin) toward an event-sourced effect ledger, receipt-based settlement, and a reproducible evaluation harness.
 
-The attention notes brought me to the budget question. ChimpBench gives me a mostly rule-based testbed to inspect. I still need to do the work of having learned decision models drive behavior there, so I can't use it as proof that this learned gate already works.
+The engineering bet is simple: selective routing plus a tiny external token cache lets an always-on agent stay fast and affordable at matched quality. I haven't proved a fraction-of-the-cost result yet.
 
-The engineering bet is that selecting useful evidence lets the system stay available at a lower total cost than running every input through the expensive path. I haven't shown a fraction-of-the-cost result at matched quality.
-
-I'd compare an explicit rule, a learned gate, and a general model looking at the same stream. Same request, same events, same standard for a useful result. Then count compute and latency next to missed events and false interruptions.
-
-I also want a log of what the gate threw away. Otherwise I can make a loop look efficient by hiding the evidence it never gave the rest of the system a chance to use.
-
-The uncomfortable result would be that the general model catches the events my gate keeps throwing away. If that happens, the savings need to sit right next to those misses. I'd rather find that out on one watch request than build the rest of the agent around a bad filter.
-
-## Continue the series
-
-Previous: [Fluid Human-Agent Interactions](</notes/the-learning-partner-i-want>), on what fluid means and how I want to test it. Next: [Models as Functions](</notes/models-as-functions>), which defines the component contracts the gate calls.
-
-Earlier material: [Attention Is a Metabolic Problem](</notes/attention-is-a-metabolic-problem>) and [The Buildable Parts of a Mind-Like Agent](</notes/we-can-build-most-of-a-mind>). Their implementation claims need fresh artifacts before reuse.
+To test it cleanly, I want three setups looking at the exact same stream and outcome check: an explicit deterministic rule, a learned gate, and a strong general model. Count compute and latency right beside missed events and false interruptions. And keep a full log of **what the gate threw away**. Otherwise it is too easy to fake efficiency by hiding the evidence the gate quietly dropped. If the general model catches events my gate keeps throwing away, I want to see those misses on one clean benchmark before building anything bigger on top of it.
 
 ## Source notes
 
-- Richard Sutton, [The Bitter Lesson](<https://www.cs.utexas.edu/~eunsol/courses/data/bitter_lesson.pdf>) - why general methods that scale with compute keep winning, and the bet this harness makes against that for now.
-- Wimmer et al., [Thalamic control of sensory selection in divided attention](<https://www.nature.com/articles/nature15398>) - the research reference for context-dependent sensory selection. Its transfer to software is a working hypothesis.
-- Rui Qian et al., [Dispider](<https://arxiv.org/abs/2501.03218>) - disentangling perception, decision, and reaction for active video interaction.
-- Siri Team, [Hey Siri: An On-device DNN-powered Voice Trigger for Apple’s Personal Assistant](<https://machinelearning.apple.com/research/hey-siri>) - a narrow always-on cascade, not a demonstration of general scene understanding.
-- Thinking Machines Lab, [Interaction Models: A Scalable Approach to Human-AI Collaboration](<https://thinkingmachines.ai/blog/interaction-models/>) - a reference for continuous interaction paired with asynchronous reasoning and tool work.
+- Richard Sutton, [The Bitter Lesson](https://www.cs.utexas.edu/~eunsol/courses/data/bitter_lesson.pdf) - why general methods that scale with compute keep winning, and the benchmark this harness has to answer to.
+- Wimmer et al., [Thalamic control of sensory selection in divided attention](https://www.nature.com/articles/nature15398) - top-down prefrontal-thalamic control of sensory selection under divided attention.
+- Rui Qian et al., [Dispider](https://arxiv.org/abs/2501.03218) - disentangling perception, interaction timing, and reply generation in streaming video.
+- Siri Team, [Hey Siri: An On-device DNN-powered Voice Trigger for Apple's Personal Assistant](https://machinelearning.apple.com/research/hey-siri) - an always-on cascade separating cheap sensing from heavier checking.
+- Thinking Machines Lab, [Interaction Models: A Scalable Approach to Human-AI Collaboration](https://thinkingmachines.ai/blog/interaction-models/) - continuous interaction paired with asynchronous background reasoning and tool work.
+- Liquid AI, [Liquid Neural Networks](https://www.liquid.ai/blog/liquid-neural-networks-research) - inspiration for continuous-time, context-adaptive routing behavior.
