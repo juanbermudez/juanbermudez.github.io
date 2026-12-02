@@ -12,5 +12,7 @@ Experiments, learnings, field notes, and implementation writeups.
 ## Writing
 
 - [ChimpBench](https://juanbermudez.github.io/notes/chimpbench): An unscripted 3D chimpanzee society grounded in wild primate field data, built to test whether a tiny memoryless decision model looped with state and perception can learn wild behavior.
+- [Myelin: Externalized Attention and Trajectory Steering for Small Agents](https://juanbermudez.github.io/notes/myelin-externalized-attention): Working technical report on Myelin, a local-first Reactive Decision Kernel (RDK) that steers small coding and memory agents across long runs using deterministic state tracking, calibrated System-1 decision graphs, and a portable external token cache.
+- [Reactive Decision Kernels for Agents](https://juanbermudez.github.io/notes/reactive-decision-kernels-for-agents): How speculative decoding, early Spotify latency craft, six months of failed DiffusionGemma and local D1 prototypes, and one research session with Gemini 4 Neon led to a $0 local Reactive Decision Kernel (RDK) that outran its own benchmarks overnight.
 - [Tiny Lessons](https://juanbermudez.github.io/notes/tiny-lessons): Hardcoding knowledge gets smoked by machine learning every time. So scale learning down, too.
 - [Your Agent Needs a Thalamus](https://juanbermudez.github.io/notes/your-agent-needs-a-thalamus): Always-on agents hit a compute and latency wall long before they hit an intelligence wall.
