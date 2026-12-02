@@ -11,5 +11,6 @@ Experiments, learnings, field notes, and implementation writeups.
 
 ## Writing
 
+- [ChimpBench](https://juanbermudez.github.io/notes/chimpbench): An unscripted 3D chimpanzee society grounded in wild primate field data, built to test whether a tiny memoryless decision model looped with state and perception can learn wild behavior.
 - [Tiny Lessons](https://juanbermudez.github.io/notes/tiny-lessons): Hardcoding knowledge gets smoked by machine learning every time. So scale learning down, too.
 - [Your Agent Needs a Thalamus](https://juanbermudez.github.io/notes/your-agent-needs-a-thalamus): Always-on agents hit a compute and latency wall long before they hit an intelligence wall.
